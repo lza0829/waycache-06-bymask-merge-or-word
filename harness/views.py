@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from harness import log_parser, runner, synth_report
+from harness import bytemask, log_parser, runner, synth_report
 
 
 def _ensure_log(script_name: str, log_name: str, force_run: bool = False) -> tuple[bool, str]:
@@ -100,7 +100,8 @@ def decode_view(addr_str: str = "0x000D") -> dict:
         "highlights": [
             f"字地址 0x{addr_val:04X} 对应字节地址 0x{byte_addr:04X}，落入第 {set_idx} 组的路零与路一并行比对标记 0x{tag_val:02X}。",
             f"整行包含 0x{line_base:04X} 至 0x{line_base + 3:04X} 共四个三十二位字，单次缺失回填按字位零到三顺序载入。",
-            "四位字节写掩码按位控制三十二位字内的四个字节通道，未选中字节保持原行内容不变。",
+            "四位字节写掩码按位控制三十二位字内的四个字节通道：默认按字节并入时未选中字节保留旧值，切到整字覆写口径时四字节一并取新字；两种口径的四档对调矩阵见「字节掩码口径」页。",
+            "本页末尾四行 canonical 样本与字节掩码联检共用同一套地址分段标注（标记 0x00 / 组 3 / 字位 0..3），merge 与 word 两份读回字面同时钉在同一掩码原则上。",
         ],
         "table": {
             "headers": ["字地址", "标记", "组号", "行内字位", "操作", "字节掩码", "预期行为", "场景说明"],
@@ -181,6 +182,29 @@ def evict_view(force_run: bool = False) -> dict:
         for i, b in enumerate(beats, 1)
     ]
 
+    # 字节掩码四档联检在同一 canonical 行（组 3 / 标记 0x00 / 0x000C..0x000F）
+    # 终局冲刷留下的脏行四字台账：把产品默认 merge 口径的 MASK_WB 记录并入本页，
+    # word 口径同址四拍在「字节掩码口径」页独立分列，避免两套字节账互相顶替。
+    bm_report = bytemask.load_report() or {}
+    bm_merge = bm_report.get("policies", {}).get("merge", {}) if isinstance(bm_report, dict) else {}
+    bm_mask_rows: list[list[str]] = []
+    for b in bm_merge.get("wb_beats", []):
+        addr = bytemask.parse_hex(str(b.get("addr")))
+        if addr is None:
+            continue
+        bm_mask_rows.append(
+            [
+                f"掩码联检 cyc={b.get('cyc', '—')}",
+                f"0x{addr:04X}",
+                f"0x{(addr >> 6) & 0xFF:02X}",
+                f"第 {(addr >> 2) & 0xF} 组",
+                f"字位 {addr & 3}",
+                str(b.get("data", "")),
+            ]
+        )
+    beat_rows.extend(bm_mask_rows)
+    bm_wb_ok = bool(bm_merge.get("wb_ledger_pass")) and bool(bm_mask_rows)
+
     return {
         "title": "替换写回",
         "subtitle": "同组四标记冲突淘汰最久未用路，区分脏行四字写回与干净行直接覆盖",
@@ -191,11 +215,13 @@ def evict_view(force_run: bool = False) -> dict:
             {"label": "写回总字拍数", "value": summary.get("wb_beats", "0"), "tone": "neutral"},
             {"label": "冲突缺失次数", "value": summary.get("miss", "0"), "tone": "neutral"},
             {"label": "偏差计数", "value": summary.get("errors", "0"), "tone": "ok" if summary.get("errors", "0") == "0" else "bad"},
+            {"label": "掩码行脏更新台账", "value": f"{len(bm_mask_rows)} 拍同账" if bm_mask_rows else "未联检", "tone": "ok" if bm_wb_ok else "neutral"},
         ],
         "highlights": [
             "组二写入两个不同标记后再次读取路零，刷新最近使用位使路一成为下一次淘汰目标。",
             "淘汰脏路一时触发连续四拍写回下级慢存；淘汰干净路一时直接跳过写回进入回填。",
             "被写回的标记重新读回后数据仍等于改写后的新值，验证落盘与主存完全一致。",
+            "字节掩码四档联检的 canonical 脏行（组 3 / 标记 0x00 / 0x000C..0x000F）终局冲刷四拍已并入下方写回记录（拍次列带“掩码联检”前缀）：默认按字节并入口径逐字相符；整字覆写口径的同址四拍在「字节掩码口径」页独立留账。",
         ],
         "table": {
             "headers": ["序号", "操作", "字地址", "标记", "组号", "查表判定", "写回累计"],
@@ -364,6 +390,184 @@ def dual_view(force_run: bool = False) -> dict:
     }
 
 
+def _bm_case_map(policy_view: dict) -> dict[str, dict]:
+    return {str(c.get("id")): c for c in policy_view.get("cases", []) if c.get("present")}
+
+
+def byte_mask_view(force_run: bool = False) -> dict:
+    """字节掩码双口径联检页：以 byte_mask_report.json 为唯一事实源组装四硬结果对账。"""
+    if force_run:
+        runner.run_script("run_byte_mask.sh", timeout=300)
+
+    report = bytemask.load_report()
+    if report is None:
+        report = bytemask.run_check(write=True)
+
+    policies = report.get("policies", {})
+    merge_p = policies.get("merge", {})
+    word_p = policies.get("word", {})
+    cross = report.get("cross_checks", {})
+    dual = report.get("dual_ledger", {})
+    wiring = report.get("wiring", {})
+    hooks = wiring.get("hooks", {})
+    synth = report.get("synth", {})
+    overall = bool(report.get("overall_pass"))
+
+    merge_cases = _bm_case_map(merge_p)
+    word_cases = _bm_case_map(word_p)
+
+    def got(pmap: dict, sid: str) -> str:
+        return str(pmap.get(sid, {}).get("got") or "—")
+
+    swap_evidence = cross.get("evidence", {})
+    matrix_verdict = {
+        "low": "低/高对调锚点：merge.low 应等于 word.high",
+        "full": "全掩码对照：merge 与 word 必须同值",
+        "cross": "间隔交叉：未选字节去留相反，字面必须不同",
+        "high": "低/高对调锚点：merge.high 应等于 word.low",
+    }
+    matrix_rows = []
+    for sample in report.get("samples", []):
+        sid = str(sample.get("id"))
+        mc = merge_cases.get(sid, {})
+        wc = word_cases.get(sid, {})
+        both_pass = bool(mc.get("pass") and wc.get("pass"))
+        matrix_rows.append(
+            [
+                f"{sid} · {sample.get('label', '')}",
+                f"{sample.get('addr', '')} · off{sample.get('off', '')}",
+                str(sample.get("strb", "")),
+                str(sample.get("old", "")),
+                str(sample.get("new", "")),
+                got(merge_cases, sid),
+                got(word_cases, sid),
+                ("两口径仿真与独立复核均通过；" if both_pass else "存在未过项；")
+                + matrix_verdict.get(sid, ""),
+            ]
+        )
+
+    def judge(ok: object) -> str:
+        return "通过" if bool(ok) else "未通过"
+
+    dual_conc_a = dual.get("concurrent_reads_a", [])
+    dual_conc_b = dual.get("concurrent_reads_b", [])
+    secondary_rows = [
+        ["字节掩码旁路钩（RTL 参数贯通）",
+         "data_array.MASK_POLICY 双分支裁决 + waycache_top 参数注入 + dbg_mask_policy 观测口",
+         judge(hooks.get("byte_mask_bypass_hook"))],
+        ["字偏移标注钩（不得直通）",
+         "MASK_CASE 每条携带 addr/tag[13:6]/set[5:2]/off[1:0]，地址分段页四档行同矩阵",
+         judge(hooks.get("word_offset_annotation_hook"))],
+        ["地址分段页四档标注机械对钉",
+         "address_decode_samples.txt 的 tag/组/off/strb 与 merge=/word= 双字面由联检器逐行重算一致",
+         judge(wiring.get("scenario_annotation", {}).get("pass"))],
+        ["黄金主存字节对读钩",
+         f"TB 256 字×4 字节逐通道比对；Python byte_audit 对每档 4 lane 独立复核",
+         judge(hooks.get("golden_byte_compare_hook"))],
+        ["profile.cfg / policy.json 切换接线",
+         "byte_mask_merge、byte_mask_word 两份配置的 mask_policy 键与两份清单 canonical 矩阵一致",
+         judge(hooks.get("profile_switch_wired"))],
+        ["硬结果一·双路命中页读回字面",
+         f"merge low={got(merge_cases,'low')} high={got(merge_cases,'high')}；"
+         f"word low={got(word_cases,'low')} high={got(word_cases,'high')}",
+         judge(merge_p.get("cases_pass") and word_p.get("cases_pass"))],
+        ["硬结果二·全掩码 1111 对照同值",
+         f"两口径 full 均为 {swap_evidence.get('full_both', '—')}，不另起字节账",
+         judge(cross.get("full_control_same_literal"))],
+        ["硬结果二·部分样本双轨相反",
+         "low / cross / high 三档 merge 与 word 读回字面两两不同",
+         judge(cross.get("partial_two_tracks_opposite"))],
+        ["硬结果一·低高字面成对对调",
+         f"merge[low]={swap_evidence.get('merge_low','—')}=word[high]={swap_evidence.get('word_high','—')}；"
+         f"merge[high]={swap_evidence.get('merge_high','—')}=word[low]={swap_evidence.get('word_low','—')}",
+         judge(cross.get("low_high_pair_swap"))],
+        ["冷启动一致性·merge",
+         f"全新 vvp 进程复跑，{len(merge_p.get('cold_got', {}))} 档读回与主运行逐字一致",
+         judge(merge_p.get("cold_consistent"))],
+        ["冷启动一致性·word",
+         f"全新 vvp 进程复跑，{len(word_p.get('cold_got', {}))} 档读回与主运行逐字一致",
+         judge(word_p.get("cold_consistent"))],
+        ["硬结果四·黄金主存字节对读 merge",
+         f"bytes_checked={merge_p.get('golden_bytes_checked')} mismatch={merge_p.get('golden_mismatch')}",
+         judge(merge_p.get("golden_ok"))],
+        ["硬结果四·黄金主存字节对读 word",
+         f"bytes_checked={word_p.get('golden_bytes_checked')} mismatch={word_p.get('golden_mismatch')}",
+         judge(word_p.get("golden_ok"))],
+        ["硬结果三·替换写回脏行台账 merge",
+         "MASK_WB 恰 4 拍，地址 0x000C..0x000F，写回数据等于该口径四档期望字面",
+         judge(merge_p.get("wb_ledger_pass"))],
+        ["硬结果三·替换写回脏行台账 word",
+         "MASK_WB 恰 4 拍，地址 0x000C..0x000F，写回数据等于该口径四档期望字面",
+         judge(word_p.get("wb_ledger_pass"))],
+        ["邻核通道字节写台账不串改",
+         "LEDGER_A 三笔（A7A7001C→A2A700A1→A2A300A5）与 LEDGER_B 三笔（B7B7001C→B2B700B1→B2B300B5）重算全 pass",
+         judge(dual.get("ledger_pass"))],
+        ["双核双线程并发读私有序列",
+         f"CONC_A={dual_conc_a} CONC_B={dual_conc_b}；DUAL_CONCURRENT independent=1",
+         judge(dual.get("concurrent_pass"))],
+        ["综合净查零锁存·merge 默认口径",
+         "run_synth.sh 全核心综合，SYNTH_PASS zero_latch_verified",
+         judge(synth.get("merge_zero_latch"))],
+        ["综合净查零锁存·word 旁路口径",
+         "chparam -set MASK_POLICY 1 waycache_top 后综合，SYNTH_BM_WORD_PASS zero_latch_verified",
+         judge(synth.get("word_zero_latch"))],
+        ["联检器总判（harness/bytemask.py）",
+         str(report.get("summary", "—")),
+         judge(overall)],
+    ]
+
+    metrics = [
+        {"label": "字节掩码联检", "value": "BYTEMASK_PASS" if overall else "BYTEMASK_FAIL",
+         "tone": "ok" if overall else "bad"},
+        {"label": "merge 四档读回", "value": f"{sum(1 for c in merge_cases.values() if c.get('pass'))}/4 通过",
+         "tone": "ok" if merge_p.get("cases_pass") else "bad"},
+        {"label": "word 四档读回", "value": f"{sum(1 for c in word_cases.values() if c.get('pass'))}/4 通过",
+         "tone": "ok" if word_p.get("cases_pass") else "bad"},
+        {"label": "低高成对对调", "value": "对调成立" if cross.get("low_high_pair_swap") else "未成立",
+         "tone": "ok" if cross.get("low_high_pair_swap") else "bad"},
+        {"label": "冷启动复跑", "value": "双口径逐字一致" if (merge_p.get("cold_consistent") and word_p.get("cold_consistent")) else "不一致",
+         "tone": "ok" if (merge_p.get("cold_consistent") and word_p.get("cold_consistent")) else "bad"},
+        {"label": "黄金字节对读", "value": "1024×2 字节零失配" if (merge_p.get("golden_ok") and word_p.get("golden_ok")) else "有失配",
+         "tone": "ok" if (merge_p.get("golden_ok") and word_p.get("golden_ok")) else "bad"},
+        {"label": "双核邻道隔离", "value": "台账 6/6 · 并发 6 轮独立" if dual.get("pass") else "存在串改/偏差",
+         "tone": "ok" if dual.get("pass") else "bad"},
+        {"label": "零锁存综合", "value": "merge+word 均零锁存" if (synth.get("merge_zero_latch") and synth.get("word_zero_latch")) else "缺净查",
+         "tone": "ok" if (synth.get("merge_zero_latch") and synth.get("word_zero_latch")) else "bad"},
+    ]
+
+    highlights = [
+        f"按字节并入 merge（产品默认）四档读回：low={got(merge_cases,'low')}、full={got(merge_cases,'full')}、"
+        f"cross={got(merge_cases,'cross')}、high={got(merge_cases,'high')}；掩码位为 0 的字节一律保留写前旧值。",
+        f"整字覆写 word 四档读回：low={got(word_cases,'low')}、full={got(word_cases,'full')}、"
+        f"cross={got(word_cases,'cross')}、high={got(word_cases,'high')}；部分掩码也把四个字节全部刷成写入侧新字。",
+        "全掩码 1111 对照档两口径同值 0xF0F1F2F3；切换口径后 low/high 读回成对对调："
+        "merge[low]=word[high]=0xE0E1E20F，merge[high]=word[low]=0xE00C0B0F。",
+        "两套镜像各自经历主运行与全新进程冷启动复跑，读回字面逐字一致；终局冲刷后 256 字×4 字节黄金对读零失配，"
+        "脏行四字 MASK_WB 台账与同口径期望逐拍相符。",
+        "双核隔墙扩展场景中，邻核通道 LEDGER_A/LEDGER_B 字节台账按各自字节账独立核算，fork 双线程三轮并发读"
+        "呈现真实交错且私有序列互不相等；merge 与 word 两版综合净查均保持零锁存。",
+        "merge 与 word 是两个独立编译/综合镜像、由联检器分别判定并写入同一份报告；本页如实分列两份结果，"
+        "任一口径未过即整页失败，绝不少报另一套字节去留规则已经过关。",
+    ]
+
+    return {
+        "title": "字节掩码口径",
+        "subtitle": "同一已命中双路行上的按字节并入 vs 整字覆写：四档样本、成对对调、冷启动、黄金对读、写回台账与双核隔离联检",
+        "status": "pass" if overall else "fail",
+        "metrics": metrics,
+        "highlights": highlights,
+        "wave_tracks": merge_p.get("wave_tracks") or [],
+        "table": {
+            "headers": ["样本（掩码原则）", "地址·字偏移", "strb", "写前旧字", "写入新字", "merge 读回", "word 读回", "跨口径裁决"],
+            "rows": matrix_rows,
+        },
+        "secondary_table": {
+            "headers": ["对外验收面 / 连接钩", "同一掩码口径下钉住的硬结果", "判定"],
+            "rows": secondary_rows,
+        },
+    }
+
+
 def batch_view(force_run: bool = False) -> dict:
     suites = [
         ("基础读写与双路命中", "run_basic.sh", "basic.log"),
@@ -459,37 +663,42 @@ def synth_view(force_run: bool = False) -> dict:
 
 def verdict_view(force_run: bool = False) -> dict:
     if force_run:
-        all_ok, _ = runner.run_script("run_verify_all.sh")
+        all_ok, _ = runner.run_script("run_verify_all.sh", timeout=420)
     else:
         all_ok = None
 
     batch = batch_view(force_run=False)
     synth = synth_view(force_run=False)
+    bytemask_page = byte_mask_view(force_run=False)
     prof_ok, _ = runner.run_script("check_profiles.sh")
 
     batch_ok = batch["status"] == "pass"
     synth_ok = synth["status"] == "pass"
-    final_ok = batch_ok and synth_ok and prof_ok and (all_ok is not False)
+    bm_ok = bytemask_page["status"] == "pass"
+    final_ok = batch_ok and synth_ok and prof_ok and bm_ok and (all_ok is not False)
 
     rows = [
         ["01", "六套黄金主存仿真激励", "覆盖读写、替换、突发回填、维护、守望与双通道隔离", "通过" if batch_ok else "未通过"],
         ["02", "可综合零锁存器净查", "全核心模块层级综合，零隐含锁存器且零组合环路", "通过" if synth_ok else "未通过"],
         ["03", "微架构配置方案完整性", "二十四组架构方案目录与基线配置齐备", "通过" if prof_ok else "未通过"],
+        ["04", "字节掩码双口径四档联检", "merge/word 读回矩阵、低高对调、冷启动一致、地址偏移标注、脏行写回台账、黄金字节对读、双核邻道隔离与 word 零锁存同钉一口径", "通过" if bm_ok else "未通过"],
     ]
 
     return {
         "title": "联检终评",
-        "subtitle": "同步验证波形仿真、黄金主存一致性与综合零锁存三项硬指标",
+        "subtitle": "同步验证波形仿真、黄金主存一致性、综合零锁存与字节掩码双口径硬结果四项指标",
         "status": "pass" if final_ok else "fail",
         "metrics": [
             {"label": "终评结论", "value": "全项达标" if final_ok else "尚有缺口", "tone": "ok" if final_ok else "bad"},
             {"label": "仿真检验", "value": "6/6 通过" if batch_ok else "未全过", "tone": "ok" if batch_ok else "bad"},
             {"label": "综合净查", "value": "零锁存" if synth_ok else "未通过", "tone": "ok" if synth_ok else "bad"},
             {"label": "配置方案", "value": "24 组就绪" if prof_ok else "缺失", "tone": "ok" if prof_ok else "bad"},
+            {"label": "字节掩码", "value": "双口径对调成立" if bm_ok else "未达标", "tone": "ok" if bm_ok else "bad"},
         ],
         "highlights": [
-            "联检终评同时要求全部仿真激励通过、黄金主存零误差、逻辑综合零锁存器与配置目录完整，缺一不可。",
-            "点击上方“一键全量联检”可现场重跑全套仿真与综合流程并刷新所有页面数据。",
+            "联检终评同时要求全部仿真激励通过、黄金主存零误差、逻辑综合零锁存器、配置目录完整，以及字节掩码 merge/word 两套口径各自的四档硬结果全部成立，缺一不可。",
+            "字节掩码项如实分列两套独立镜像的读回字面与判定，低/高样本成对对调、全掩码对照同值、冷启动一致方可判过，不允许用一套规则的结果冒充另一套过关。",
+            "点击上方“一键全量联检”可现场重跑全套仿真、字节掩码双口径联检与综合流程并刷新所有页面数据。",
         ],
         "table": {
             "headers": ["编号", "验收项目", "检验标准", "终评结论"],

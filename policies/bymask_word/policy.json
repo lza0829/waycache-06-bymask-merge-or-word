@@ -1,0 +1,103 @@
+{
+  "code": "byte_mask_word",
+  "policy": "word",
+  "rule_cn": "整字覆写",
+  "rule_en": "word_overwrite",
+  "is_default": false,
+  "profile_cfg": "configs/profiles/byte_mask_word/profile.cfg",
+  "rtl_parameter": "data_array.MASK_POLICY = WC_MASK_POLICY_WORD (2'd1)",
+  "compile_macro": "WCMASK_POLICY_WORD",
+  "description": "对已命中行的写操作（含部分字节掩码）一律把整个 32 位字刷成写入侧新字；不保留任何写前旧字节。strb=1111 全掩码对照时与按字节并入口径结果完全相同，两套口径不另起字节账。",
+  "byte_account_rule": "result = new (all four lanes, independent of strb)",
+  "canonical_line": {
+    "set": 3,
+    "tag": "0x00",
+    "line_base_addr": "0x000C",
+    "word_addresses": ["0x000C", "0x000D", "0x000E", "0x000F"]
+  },
+  "samples": [
+    {
+      "id": "low",
+      "label": "仅改最低字节",
+      "addr": "0x000C",
+      "off": 0,
+      "strb": "0001",
+      "old": "0xE0E1E2E3",
+      "new": "0xE00C0B0F",
+      "expected": "0xE00C0B0F",
+      "byte_lanes": [
+        {"lane": 0, "selected": true, "old_byte": "0xE3", "new_byte": "0x0F", "result_byte": "0x0F"},
+        {"lane": 1, "selected": false, "old_byte": "0xE2", "new_byte": "0x0B", "result_byte": "0x0B"},
+        {"lane": 2, "selected": false, "old_byte": "0xE1", "new_byte": "0x0C", "result_byte": "0x0C"},
+        {"lane": 3, "selected": false, "old_byte": "0xE0", "new_byte": "0xE0", "result_byte": "0xE0"}
+      ]
+    },
+    {
+      "id": "full",
+      "label": "四字节掩码全开整字写对照",
+      "addr": "0x000D",
+      "off": 1,
+      "strb": "1111",
+      "old": "0x01020304",
+      "new": "0xF0F1F2F3",
+      "expected": "0xF0F1F2F3",
+      "byte_lanes": [
+        {"lane": 0, "selected": true, "old_byte": "0x04", "new_byte": "0xF3", "result_byte": "0xF3"},
+        {"lane": 1, "selected": true, "old_byte": "0x03", "new_byte": "0xF2", "result_byte": "0xF2"},
+        {"lane": 2, "selected": true, "old_byte": "0x02", "new_byte": "0xF1", "result_byte": "0xF1"},
+        {"lane": 3, "selected": true, "old_byte": "0x01", "new_byte": "0xF0", "result_byte": "0xF0"}
+      ]
+    },
+    {
+      "id": "cross",
+      "label": "间隔交叉改两个字节（lane0+lane2）",
+      "addr": "0x000E",
+      "off": 2,
+      "strb": "0101",
+      "old": "0x10203040",
+      "new": "0x8899AABB",
+      "expected": "0x8899AABB",
+      "byte_lanes": [
+        {"lane": 0, "selected": true, "old_byte": "0x40", "new_byte": "0xBB", "result_byte": "0xBB"},
+        {"lane": 1, "selected": false, "old_byte": "0x30", "new_byte": "0xAA", "result_byte": "0xAA"},
+        {"lane": 2, "selected": true, "old_byte": "0x20", "new_byte": "0x99", "result_byte": "0x99"},
+        {"lane": 3, "selected": false, "old_byte": "0x10", "new_byte": "0x88", "result_byte": "0x88"}
+      ]
+    },
+    {
+      "id": "high",
+      "label": "仅改最高字节",
+      "addr": "0x000F",
+      "off": 3,
+      "strb": "1000",
+      "old": "0x0D0C0B0F",
+      "new": "0xE0E1E20F",
+      "expected": "0xE0E1E20F",
+      "byte_lanes": [
+        {"lane": 0, "selected": false, "old_byte": "0x0F", "new_byte": "0x0F", "result_byte": "0x0F"},
+        {"lane": 1, "selected": false, "old_byte": "0x0B", "new_byte": "0xE2", "result_byte": "0xE2"},
+        {"lane": 2, "selected": false, "old_byte": "0x0C", "new_byte": "0xE1", "result_byte": "0xE1"},
+        {"lane": 3, "selected": true, "old_byte": "0x0D", "new_byte": "0xE0", "result_byte": "0xE0"}
+      ]
+    }
+  ],
+  "cross_policy_contract": {
+    "counterpart": "bymask_merge",
+    "full_control_identical": "full(expected_word) == full(expected_merge) == 0xF0F1F2F3",
+    "low_high_pair_swap": {
+      "word_low": "0xE00C0B0F",
+      "word_high": "0xE0E1E20F",
+      "merge_low": "0xE0E1E20F",
+      "merge_high": "0xE00C0B0F",
+      "identity": "word[low] == merge[high] and word[high] == merge[low]"
+    },
+    "cold_boot": "全新 vvp 进程重跑同镜像，四档读回字面与主运行逐字一致"
+  },
+  "hooks": [
+    "rtl/data_array.v: MASK_POLICY 参数与 merged_word=wr_data 整字覆写旁路",
+    "rtl/waycache_top.v: MASK_POLICY 参数贯通 + dbg_mask_policy 观测口",
+    "tb/tb_byte_mask_policy.v: 编译宏 WCMASK_POLICY_WORD 选择 SEL_POLICY=1",
+    "scripts/run_byte_mask.sh: -DWCMASK_POLICY_WORD 镜像 + chparam MASK_POLICY=1 综合",
+    "harness/bytemask.py: 独立参考账目与 byte_mask_report.json 联检"
+  ]
+}

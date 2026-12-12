@@ -35,4 +35,11 @@
 // 下级慢存握手超时默认拍数上限
 `define WC_WATCHDOG_LIMIT 16'd64
 
+// 字节掩码口径旁路钩（data_array 的 MASK_POLICY 参数取值）：
+//   0 = 按字节并入 byte_merge：仅 strb 选中的字节更新，未选中字节保留写前旧值（产品默认）
+//   1 = 整字覆写 byte_word  ：部分掩码写也把整个 32 位字刷成写入侧新字面；
+//                           四字节掩码全开时与按字节并入结果完全同值
+`define WC_MASK_POLICY_MERGE 2'd0
+`define WC_MASK_POLICY_WORD  2'd1
+
 `endif

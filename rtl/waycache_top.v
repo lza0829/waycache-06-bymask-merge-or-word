@@ -1,7 +1,11 @@
 `include "waycache_defs.vh"
 
 // 顶层二路组相联片上缓存控制器
-module waycache_top (
+// MASK_POLICY：字节掩码口径选择，取值见 waycache_defs.vh
+//   WC_MASK_POLICY_MERGE（默认）按字节并入；WC_MASK_POLICY_WORD 整字覆写。
+module waycache_top #(
+    parameter [1:0] MASK_POLICY = `WC_MASK_POLICY_MERGE
+) (
     input  wire                  clk,
     input  wire                  rst_n,
 
@@ -46,7 +50,8 @@ module waycache_top (
     output wire [3:0]            dbg_state,
     output wire                  dbg_victim_way,
     output wire                  dbg_hit_way,
-    output wire [3:0]            dbg_byte_parity
+    output wire [3:0]            dbg_byte_parity,
+    output wire [1:0]            dbg_mask_policy
 );
     reg [3:0]            state;
     reg [1:0]            lat_op;
@@ -156,7 +161,9 @@ module waycache_top (
     assign data_rd_set = (state == `WC_ST_WB_LOAD) ? wb_src_set : dec_set;
     assign data_rd_off = (state == `WC_ST_WB_LOAD) ? wb_load_cnt : dec_off;
 
-    data_array u_data_array (
+    data_array #(
+        .MASK_POLICY (MASK_POLICY)
+    ) u_data_array (
         .clk          (clk),
         .rst_n        (rst_n),
         .rd_set_idx   (data_rd_set),
@@ -168,7 +175,8 @@ module waycache_top (
         .wr_way_sel   (data_wr_way),
         .wr_word_off  (data_wr_off),
         .wr_data      (data_wr_val),
-        .wr_strb      (data_wr_strb)
+        .wr_strb      (data_wr_strb),
+        .dbg_mask_policy (dbg_mask_policy)
     );
 
     // 命中仲裁

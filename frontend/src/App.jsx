@@ -9,6 +9,7 @@ const NAV_GROUPS = [
       { to: "/decode", label: "地址分段" },
       { to: "/lookup", label: "双路命中" },
       { to: "/evict", label: "替换写回" },
+      { to: "/bytemask", label: "字节掩码口径" },
     ],
   },
   {
@@ -458,6 +459,17 @@ export default function App() {
                 title="替换写回"
                 runLabel="运行冲突写回验证"
                 secondaryTitle="写回缓冲逐字落盘记录"
+              />
+            }
+          />
+          <Route
+            path="/bytemask"
+            element={
+              <ViewPage
+                endpoint="/api/bytemask"
+                title="字节掩码口径"
+                runLabel="双口径四档联检"
+                secondaryTitle="四硬结果对账钩：旁路 / 偏移标注 / 黄金字节对读 / 写回台账 / 双核隔离 / 零锁存"
               />
             }
           />

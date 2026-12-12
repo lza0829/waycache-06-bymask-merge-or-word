@@ -156,3 +156,13 @@ def api_verdict_get():
 @app.post("/api/verdict")
 def api_verdict_run():
     return _sanitize(views.verdict_view(force_run=True))
+
+
+@app.get("/api/bytemask")
+def api_bytemask_get():
+    return _sanitize(views.byte_mask_view(force_run=False))
+
+
+@app.post("/api/bytemask")
+def api_bytemask_run():
+    return _sanitize(views.byte_mask_view(force_run=True))

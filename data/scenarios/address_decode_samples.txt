@@ -7,3 +7,8 @@
 0x000D | 0x00 | 3 | 1 | 写 | 1111 | 命中置脏 | 全字写入标记脏位
 0x000D | 0x00 | 3 | 1 | 写 | 0110 | 命中合并 | 仅改中间两字节
 0x0014 | 0x00 | 5 | 0 | 写 | 1101 | 写缺失分配 | 回填后按掩码合并
+# 字节掩码双口径联检 canonical 四档（组3/标记0x00/行基址0x000C，与 tb_byte_mask_policy.v、policies/bymask_*、harness/bytemask.py 同一字节账）
+0x000C | 0x00 | 3 | 0 | 写 | 0001 | merge=0xE0E1E20F；word=0xE00C0B0F | 仅改最低字节·低高对调锚点
+0x000D | 0x00 | 3 | 1 | 写 | 1111 | merge=0xF0F1F2F3；word=0xF0F1F2F3 | 四字节全开整字写对照·两口径同值
+0x000E | 0x00 | 3 | 2 | 写 | 0101 | merge=0x109930BB；word=0x8899AABB | 间隔交叉改lane0/lane2·双轨字面相反
+0x000F | 0x00 | 3 | 3 | 写 | 1000 | merge=0xE00C0B0F；word=0xE0E1E20F | 仅改最高字节·低高对调锚点
